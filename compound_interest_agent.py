@@ -1,49 +1,27 @@
 import anthropic
-import json
-
+from anthropic import beta_tool
 
 client = anthropic.Anthropic()
 
-tools = [
-    {
-        "name": "calculate_compound_interest",
-        "description": (
-            "Calculate compound interest using the formula A = P(1 + r/n)^(nt). "
-            "Returns the total amount and interest earned."
-        ),
-        "input_schema": {
-            "type": "object",
-            "properties": {
-                "principal": {
-                    "type": "number",
-                    "description": "The initial principal amount in dollars.",
-                },
-                "rate": {
-                    "type": "number",
-                    "description": "Annual interest rate as a decimal (e.g., 0.05 for 5%).",
-                },
-                "time": {
-                    "type": "number",
-                    "description": "Time period in days.",
-                },
-                "n": {
-                    "type": "number",
-                    "description": (
-                        "Number of times interest is compounded per year. "
-                        "Defaults to 1 (annually)."
-                    ),
-                },
-            },
-            "required": ["principal", "rate", "time"],
-        },
-    }
-]
+SYSTEM_PROMPT = (
+    "You are a financial calculator assistant. "
+    "Use the calculate_compound_interest tool to compute compound interest results, "
+    "then explain the results clearly."
+)
 
 
+@beta_tool
 def calculate_compound_interest(
     principal: float, rate: float, time: float, n: float = 1
 ) -> dict:
-    """A = P(1 + r/n)^(nt), where time is converted from days to years."""
+    """Calculate compound interest using the formula A = P(1 + r/n)^(nt).
+
+    Args:
+        principal: The initial principal amount in dollars.
+        rate: Annual interest rate as a decimal (e.g., 0.05 for 5%).
+        time: Time period in days.
+        n: Number of times interest is compounded per year. Defaults to 1 (annually).
+    """
     time_years = time / 365
     total = principal * (1 + rate / n) ** (n * time_years)
     interest_earned = total - principal
@@ -71,46 +49,27 @@ def run_agent(principal: float, rate: float, time: float = 365, n: float = 1) ->
         }
     ]
 
-    while True:
-        response = client.messages.create(
-            model="claude-sonnet-4-6",
-            max_tokens=1024,
-            tools=tools,
-            messages=messages,
-        )
+    runner = client.beta.messages.tool_runner(
+        model="claude-opus-4-7",
+        max_tokens=1024,
+        system=[
+            {
+                "type": "text",
+                "text": SYSTEM_PROMPT,
+                "cache_control": {"type": "ephemeral"},
+            }
+        ],
+        tools=[calculate_compound_interest],
+        messages=messages,
+    )
 
-        if response.stop_reason == "end_turn":
-            for block in response.content:
-                if block.type == "text":
-                    return block.text
-            break
+    final_text = "Unable to calculate compound interest."
+    for message in runner:
+        for block in message.content:
+            if hasattr(block, "type") and block.type == "text":
+                final_text = block.text
 
-        if response.stop_reason == "tool_use":
-            messages.append({"role": "assistant", "content": response.content})
-
-            tool_results = []
-            for block in response.content:
-                if block.type == "tool_use":
-                    inp = block.input
-                    result = calculate_compound_interest(
-                        principal=inp["principal"],
-                        rate=inp["rate"],
-                        time=inp["time"],
-                        n=inp.get("n", 1),
-                    )
-                    tool_results.append(
-                        {
-                            "type": "tool_result",
-                            "tool_use_id": block.id,
-                            "content": json.dumps(result),
-                        }
-                    )
-
-            messages.append({"role": "user", "content": tool_results})
-        else:
-            break
-
-    return "Unable to calculate compound interest."
+    return final_text
 
 
 if __name__ == "__main__":
